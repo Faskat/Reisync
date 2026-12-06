@@ -9,7 +9,7 @@
   EXIT                            — завершение процесса
 
 Тема оформления передаётся аргументом командной строки:
-  --theme nerv|eva01|eva02|eva08|mass|skel|geass
+  --theme nerv|eva01|eva02|eva08|mass|skel|geass|king
   --swap-accent — поменять местами цвета интерфейса и арта (две семьи темы)
   --corrupted --corrupted-strength light|medium|heavy — глитч портрета и полей вокруг текста
 
@@ -105,6 +105,10 @@ THEMES = {
     # стингера в OBS), арт зелёный — под цвет волос C.C.
     'geass': {'bg': 160, 'ui': 197, 'ui_dim': 88, 'ui_accent': 204,
               'art': 77, 'art_dim': 28, 'art_bright': 120, 'lyric': 196},
+    # Король: фиолетовый королевский интерфейс, золотая фигура, текст
+    # светло-лиловый — чёрно-фиолетово-золотая гамма
+    'king':  {'bg': 91, 'ui': 135, 'ui_dim': 54, 'ui_accent': 177,
+              'art': 220, 'art_dim': 136, 'art_bright': 228, 'lyric': 183},
 }
 
 
@@ -305,6 +309,7 @@ THEME_CHARACTER = {
     'mass':  (theme_arts.MASS, False, 'MASS PRODUCTION MODEL · DUMMY PLUG', 'MP-EVA'),
     'skel':  (theme_arts.SKELETON, False, 'WIFISKELETON', 'SKEL-01'),
     'geass': (theme_arts.CC, False, 'C.C. · CODE GEASS', 'GEASS'),
+    'king':  (theme_arts.KING, False, 'CHECKMATE · BLACK KING', 'KING'),
 }
 
 # все персонажи красятся арт-акцентом своей темы (в nerv это и есть

@@ -42,7 +42,7 @@ def lookalike(ch, rng):
     return rng.choice(options) if options else ch
 
 
-def morph_patches(cells_rows, amount, rng, recolor):
+def morph_patches(cells_rows, amount, rng, recolor, max_w=12, max_h=4, keep=0.25):
     """Pick a few rectangles and swap every visible glyph inside for a lookalike.
     cells_rows is a list of cell lists, changed in place."""
     height = len(cells_rows)
@@ -50,8 +50,8 @@ def morph_patches(cells_rows, amount, rng, recolor):
     if amount <= 0.0 or width < 3:
         return
     for _ in range(round(amount * rng.uniform(1.5, 4.5))):
-        pw = rng.randint(3, max(3, min(12, width // 3)))
-        ph = rng.randint(1, max(1, min(4, height)))
+        pw = rng.randint(2, max(2, min(max_w, width // 3)))
+        ph = rng.randint(1, max(1, min(max_h, height)))
         x0 = rng.randrange(max(1, width - pw))
         y0 = rng.randrange(max(1, height - ph + 1))
         color = recolor(rng) if rng.random() < 0.5 else None
@@ -59,7 +59,7 @@ def morph_patches(cells_rows, amount, rng, recolor):
             row = cells_rows[y]
             for x in range(x0, min(width, x0 + pw)):
                 ch, style = row[x]
-                if ch in BLANK or rng.random() < 0.25:
+                if ch in BLANK or rng.random() < keep:
                     continue
                 row[x] = (lookalike(ch, rng), color or style)
 COBALT, BLUE, CYAN, PINK = (f'\x1b[38;5;{index}m' for index in (27, 39, 51, 213))
@@ -195,7 +195,8 @@ class CorruptedEffect:
         morph = [list(source[y]) if isinstance(r, str) else r for y, r in enumerate(result)]
         touched = [not isinstance(r, str) for r in result]
         before = [list(r) for r in morph]
-        morph_patches(morph, self.amount, rng, self._accent)
+        # арт держит форму: реже, мельче, половина клеток куска не трогается
+        morph_patches(morph, self.amount * 0.35, rng, self._accent, max_w=5, max_h=2, keep=0.5)
         return [_row(m) if touched[y] or m != before[y] else rows[y]
                 for y, m in enumerate(morph)]
 
