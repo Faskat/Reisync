@@ -15,6 +15,53 @@ PROFILES = {
 NOISE = '░▒▓█/\\_<>#'
 CONSOLE_NOISE = '░▒╱╲/\\#%<>[]_+=:01'
 BLANK = (' ', '⠀')
+
+# Shape-alike swaps: a glitched glyph keeps its silhouette but changes texture,
+# so letters and art look "decayed" rather than covered with random noise.
+_LOOKALIKE_GROUPS = (
+    '█▓▉▇▆', '▓▒█', '▒░▓', '░▒⠿', '▀▔‾¯⎺', '▄▁▂_⎽', '▌▍▎▏│', '▐▕▎│',
+    '▖▗▘▝▞▚', '■▪▮◼', '─━╌┄-', '│┃╎┆|', '┌╒╓┏', '┐╕╖┓', '└╘╙┗', '┘╛╜┛',
+    'OoØ0Θ', 'AΛ4Д', 'EΣ3Ξ', 'IΙ1|l', 'SЅ5$', 'TТ7†', 'BЬ8ß', 'HН#', 'NИ',
+    'RЯ', 'KК', 'XЖ×', 'CС(', 'PР', 'MМ', 'YУ¥', 'ЛΛ', 'ПΠ', 'ЗЭ3', 'ШЩ',
+)
+LOOKALIKE = {}
+for _group in _LOOKALIKE_GROUPS:
+    for _ch in _group:
+        LOOKALIKE.setdefault(_ch, []).extend(c for c in _group if c != _ch)
+
+
+def lookalike(ch, rng):
+    """A glyph of similar shape: braille loses or gains one or two dots, blocks and
+    letters swap within their family. Unknown glyphs come back unchanged."""
+    if '⠁' <= ch <= '⣿':
+        bits = ord(ch) - 0x2800
+        for _ in range(rng.choice((1, 1, 2))):
+            bits ^= 1 << rng.randrange(8)
+        return chr(0x2800 + (bits or (ord(ch) - 0x2800)))
+    options = LOOKALIKE.get(ch) or LOOKALIKE.get(ch.upper())
+    return rng.choice(options) if options else ch
+
+
+def morph_patches(cells_rows, amount, rng, recolor):
+    """Pick a few rectangles and swap every visible glyph inside for a lookalike.
+    cells_rows is a list of cell lists, changed in place."""
+    height = len(cells_rows)
+    width = len(cells_rows[0]) if height else 0
+    if amount <= 0.0 or width < 3:
+        return
+    for _ in range(round(amount * rng.uniform(1.5, 4.5))):
+        pw = rng.randint(3, max(3, min(12, width // 3)))
+        ph = rng.randint(1, max(1, min(4, height)))
+        x0 = rng.randrange(max(1, width - pw))
+        y0 = rng.randrange(max(1, height - ph + 1))
+        color = recolor(rng) if rng.random() < 0.5 else None
+        for y in range(y0, min(height, y0 + ph)):
+            row = cells_rows[y]
+            for x in range(x0, min(width, x0 + pw)):
+                ch, style = row[x]
+                if ch in BLANK or rng.random() < 0.25:
+                    continue
+                row[x] = (lookalike(ch, rng), color or style)
 COBALT, BLUE, CYAN, PINK = (f'\x1b[38;5;{index}m' for index in (27, 39, 51, 213))
 BASS_COLORS = (COBALT, COBALT, BLUE, CYAN)
 TREBLE_COLORS = (CYAN, CYAN, BLUE, COBALT)
@@ -144,8 +191,13 @@ class CorruptedEffect:
                 elif rng.random() < noise * self.amount:
                     glyph = chr(rng.randint(0x2801, 0x28ff)) if '⠀' <= ch <= '⣿' else rng.choice(NOISE)
                     cells[x] = (glyph, self._accent(rng))
-            result.append(_row(cells))
-        return result
+            result.append(cells)
+        morph = [list(source[y]) if isinstance(r, str) else r for y, r in enumerate(result)]
+        touched = [not isinstance(r, str) for r in result]
+        before = [list(r) for r in morph]
+        morph_patches(morph, self.amount, rng, self._accent)
+        return [_row(m) if touched[y] or m != before[y] else rows[y]
+                for y, m in enumerate(morph)]
 
     def lyric_margins(self, rows, full_rows, width, now):
         """Add a short burst beside the full lyric silhouette, including during reveal."""
@@ -179,3 +231,15 @@ class CorruptedEffect:
             cells[x:x + length] = [(rng.choice(CONSOLE_NOISE), color) for _ in range(length)]
             result[y] = _row(cells)
         return result
+
+    def lyric_decay(self, rows, width, now):
+        """Turn pieces of the lyric letters into lookalike glyphs; text width is kept."""
+        if self.amount <= 0.0 or not rows or width <= 0:
+            return rows
+        rng = random.Random(self.seed + int(now * 14) * 31 + 4049)
+        cells = [_cells(row, width) for row in rows]
+        before = [list(c) for c in cells]
+        morph_patches(cells, self.amount * 0.7, rng, self._accent)
+        if cells == before:
+            return rows
+        return [_row(c) if c != b else row for c, b, row in zip(cells, before, rows)]

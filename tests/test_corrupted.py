@@ -226,3 +226,28 @@ class FrameIsolationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class LookalikeTests(unittest.TestCase):
+    def test_lookalike_keeps_family_and_braille_shape(self):
+        from corrupted import lookalike, LOOKALIKE
+        rng = random.Random(1)
+        for _ in range(200):
+            self.assertIn(lookalike('█', rng), LOOKALIKE['█'])
+            b = lookalike('⣿', rng)
+            self.assertTrue('⠁' <= b <= '⣿')
+            self.assertLessEqual(bin((ord(b) - 0x2800) ^ 0xFF).count('1'), 2)
+        self.assertEqual(lookalike('?', rng), '?')
+
+    def test_lyric_decay_keeps_width_and_blanks(self):
+        effect = CorruptedEffect('heavy', random.Random(3))
+        effect.amount = 1
+        effect.seed = 5
+        rows = ['\x1b[32m' + '  ██▀▀▄▄  ' * 4 + '\x1b[0m'] * 4
+        for tick in range(20):
+            out = effect.lyric_decay(rows, 40, tick / 14)
+            for old, new in zip(rows, out):
+                before, after = _cells(old, 40), _cells(new, 40)
+                self.assertEqual(len(ANSI.sub('', new)), 40)
+                self.assertTrue(all((o[0] == ' ') == (n[0] == ' ') for o, n in zip(before, after)))
+        self.assertIs(CorruptedEffect().lyric_decay(rows, 40, 0), rows)

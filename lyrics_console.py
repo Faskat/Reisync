@@ -671,13 +671,16 @@ def compose_lines(snap, caches, disp_bands, now, corruption=None):
     if corruption is not None:
         corruption.update(now, snap['level'], snap['bands'], snap['playing'])
         char_rows = corruption.apply(CHAR_COLORED, CHAR_WIDTH, now, salt=1009)
-        if lyric and corruption.on_beat:
+        if lyric and corruption.amount > 0:
             lyric_end = lyric_start + len(full_lyric_rows)
             colored_rows = [
                 f"{color}{visible_pad(text, left_w)}{RESET}" if text else ' ' * left_w
                 for color, text in mid_rows[lyric_start:lyric_end]
             ]
-            margins = corruption.lyric_margins(colored_rows, full_lyric_rows, left_w, now)
+            # куски букв распадаются в похожие по форме символы, на бите ещё
+            # и шум по краям строки
+            decayed = corruption.lyric_decay(colored_rows, left_w, now)
+            margins = corruption.lyric_margins(decayed, full_lyric_rows, left_w, now)
             if margins is not colored_rows:
                 mid_rows[lyric_start:lyric_end] = [(None, row) for row in margins]
 
