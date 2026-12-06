@@ -6,6 +6,8 @@ from reisync_core import (
     PositionAnchor,
     RETRY_DELAY,
     POLL_INTERVAL,
+    PAUSED_POLL_INTERVAL,
+    RateLimited,
     fetch_lyrics,
     get_playback,
     get_spotify_client,
@@ -30,7 +32,12 @@ def _main_loop(display):
     sp = get_spotify_client()
 
     while True:
-        playback = get_playback(sp)
+        try:
+            playback = get_playback(sp)
+        except RateLimited as exc:
+            print(f"Spotify ограничил запросы, жду {exc.retry_after} сек.")
+            time.sleep(exc.retry_after)
+            continue
 
         if playback is None:
             print(f"В Spotify ничего не играет. Проверю через {RETRY_DELAY} сек.")
@@ -75,9 +82,19 @@ def _main_loop(display):
         # перемотка и накопившийся дрейф), а смена трека завершает цикл
         while True:
             # под конец трека опрашиваем чаще, чтобы быстрее поймать следующий
-            remaining = playback['duration_sec'] - anchor.estimate_now()
-            time.sleep(max(0.3, min(POLL_INTERVAL, remaining + 0.3)))
-            current = get_playback(sp)
+            # (не чаще раза в секунду, это 1-2 лишних запроса на трек)
+            if anchor.is_playing():
+                remaining = playback['duration_sec'] - anchor.estimate_now()
+                time.sleep(max(1.0, min(POLL_INTERVAL, remaining + 0.3)))
+            else:
+                time.sleep(PAUSED_POLL_INTERVAL)
+            try:
+                current = get_playback(sp)
+            except RateLimited as exc:
+                # субтитры продолжают идти по локальному отсчёту, просто ждём
+                print(f"Spotify ограничил запросы, жду {exc.retry_after} сек.")
+                time.sleep(exc.retry_after)
+                continue
             if current is None:
                 position = min(anchor.estimate_now(), playback['duration_sec'])
                 display.pos(position, playback['duration_sec'], False)

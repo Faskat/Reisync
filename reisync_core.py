@@ -21,7 +21,8 @@ import spotipy
 from spotipy.oauth2 import SpotifyOAuth
 
 RETRY_DELAY = 10
-POLL_INTERVAL = 1.5    # как часто сверяем позицию с Spotify во время игры трека
+POLL_INTERVAL = 3      # как часто сверяем позицию с Spotify во время игры трека
+PAUSED_POLL_INTERVAL = 6  # на паузе позиция не меняется — опрашиваем реже
 SYNC_TOLERANCE = 0.3   # расхождение с Spotify меньше этого считаем сетевым шумом
 LYRICS_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lyrics_cache')
 LRCLIB_HEADERS = {'User-Agent': 'Reisync/1.0 (https://github.com/Faskat/Reisync)'}
@@ -84,7 +85,16 @@ def get_spotify_client():
         scope=SPOTIFY_SCOPE,
         cache_path=SPOTIFY_TOKEN_CACHE,
     )
-    return spotipy.Spotify(auth_manager=auth)
+    # retries=0: spotipy сам не спит на 429, лимит обрабатываем в get_playback,
+    # а субтитры тем временем продолжают идти по локальному отсчёту
+    return spotipy.Spotify(auth_manager=auth, retries=0, status_retries=0)
+
+
+class RateLimited(Exception):
+    """Spotify вернул 429; retry_after — сколько секунд не трогать API."""
+    def __init__(self, retry_after):
+        super().__init__(f"Spotify rate limit, retry after {retry_after} s")
+        self.retry_after = retry_after
 
 
 def get_playback(sp):
@@ -97,6 +107,15 @@ def get_playback(sp):
     before = time.monotonic()
     try:
         pb = sp.current_playback()
+    except spotipy.SpotifyException as exc:
+        if exc.http_status == 429:
+            try:
+                retry_after = int((exc.headers or {}).get('Retry-After', 30))
+            except (TypeError, ValueError):
+                retry_after = 30
+            raise RateLimited(max(1, retry_after)) from exc
+        print(f"Spotify API недоступен: {exc}")
+        return None
     except Exception as exc:
         print(f"Spotify API недоступен: {exc}")
         return None
@@ -286,6 +305,10 @@ class PositionAnchor:
             self._position = position
             self._timestamp = timestamp
             self._playing = playing
+
+    def is_playing(self):
+        with self._lock:
+            return self._playing
 
     def estimate_now(self):
         with self._lock:
