@@ -105,10 +105,10 @@ THEMES = {
     # стингера в OBS), арт зелёный — под цвет волос C.C.
     'geass': {'bg': 160, 'ui': 197, 'ui_dim': 88, 'ui_accent': 204,
               'art': 77, 'art_dim': 28, 'art_bright': 120, 'lyric': 196},
-    # Король: фиолетовый королевский интерфейс, золотая фигура, текст
-    # светло-лиловый — чёрно-фиолетово-золотая гамма
-    'king':  {'bg': 91, 'ui': 135, 'ui_dim': 54, 'ui_accent': 177,
-              'art': 220, 'art_dim': 136, 'art_bright': 228, 'lyric': 183},
+    # Король: палитра Geass Protocol из плагина orders-dashboard (Obsidian) —
+    # фиолетовый #8b3ff0 / #a877e6, золото #e8bc65 / #f0a838, текст #f4eefb
+    'king':  {'bg': 93, 'ui': 99, 'ui_dim': 55, 'ui_accent': 141,
+              'art': 179, 'art_dim': 136, 'art_bright': 215, 'lyric': 255},
 }
 
 
