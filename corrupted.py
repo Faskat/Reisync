@@ -30,11 +30,18 @@ for _group in _LOOKALIKE_GROUPS:
         LOOKALIKE.setdefault(_ch, []).extend(c for c in _group if c != _ch)
 
 
-def lookalike(ch, rng):
+def lookalike(ch, rng, erase=False):
     """A glyph of similar shape: braille loses or gains one or two dots, blocks and
     letters swap within their family. Unknown glyphs come back unchanged."""
     if '⠁' <= ch <= '⣿':
         bits = ord(ch) - 0x2800
+        if erase:
+            # только стираем точки: добавленные точки в контурном арте
+            # сливаются в тёмную заливку
+            on = [i for i in range(8) if bits >> i & 1]
+            for i in rng.sample(on, min(len(on) - 1, rng.choice((1, 1, 2)))):
+                bits &= ~(1 << i)
+            return chr(0x2800 + bits)
         for _ in range(rng.choice((1, 1, 2))):
             bits ^= 1 << rng.randrange(8)
         return chr(0x2800 + (bits or (ord(ch) - 0x2800)))
@@ -42,26 +49,27 @@ def lookalike(ch, rng):
     return rng.choice(options) if options else ch
 
 
-def morph_patches(cells_rows, amount, rng, recolor, max_w=12, max_h=4, keep=0.25):
+def morph_patches(cells_rows, amount, rng, recolor, max_w=12, max_h=4, keep=0.25,
+                  recolor_p=0.5, erase=False, count=(1.5, 4.5)):
     """Pick a few rectangles and swap every visible glyph inside for a lookalike.
     cells_rows is a list of cell lists, changed in place."""
     height = len(cells_rows)
     width = len(cells_rows[0]) if height else 0
     if amount <= 0.0 or width < 3:
         return
-    for _ in range(round(amount * rng.uniform(1.5, 4.5))):
+    for _ in range(round(amount * rng.uniform(*count))):
         pw = rng.randint(2, max(2, min(max_w, width // 3)))
         ph = rng.randint(1, max(1, min(max_h, height)))
         x0 = rng.randrange(max(1, width - pw))
         y0 = rng.randrange(max(1, height - ph + 1))
-        color = recolor(rng) if rng.random() < 0.5 else None
+        color = recolor(rng) if rng.random() < recolor_p else None
         for y in range(y0, min(height, y0 + ph)):
             row = cells_rows[y]
             for x in range(x0, min(width, x0 + pw)):
                 ch, style = row[x]
                 if ch in BLANK or rng.random() < keep:
                     continue
-                row[x] = (lookalike(ch, rng), color or style)
+                row[x] = (lookalike(ch, rng, erase), color or style)
 COBALT, BLUE, CYAN, PINK = (f'\x1b[38;5;{index}m' for index in (27, 39, 51, 213))
 BASS_COLORS = (COBALT, COBALT, BLUE, CYAN)
 TREBLE_COLORS = (CYAN, CYAN, BLUE, COBALT)
@@ -195,8 +203,10 @@ class CorruptedEffect:
         morph = [list(source[y]) if isinstance(r, str) else r for y, r in enumerate(result)]
         touched = [not isinstance(r, str) for r in result]
         before = [list(r) for r in morph]
-        # арт держит форму: реже, мельче, половина клеток куска не трогается
-        morph_patches(morph, self.amount * 0.35, rng, self._accent, max_w=5, max_h=2, keep=0.5)
+        # арт держит форму: редкие куски не больше 3x3, половина клеток куска
+        # не трогается, брайль только теряет точки, перекраска редкая
+        morph_patches(morph, self.amount, rng, self._accent, max_w=3, max_h=3, keep=0.5,
+                      recolor_p=0.15, erase=True, count=(0.5, 2.0))
         return [_row(m) if touched[y] or m != before[y] else rows[y]
                 for y, m in enumerate(morph)]
 
