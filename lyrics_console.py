@@ -196,9 +196,12 @@ _ART_GRADIENT = _gradient([_xterm256_to_rgb(_T['art_dim']),
                            _xterm256_to_rgb(_T['art']),
                            _xterm256_to_rgb(_T['art_bright'])])
 
-FPS = 20
+FPS_ACTIVE = 45         # частота, пока на экране что-то движется
+FPS_IDLE = 15           # частота, когда кадр не меняется (пауза, тишина)
+IDLE_AFTER = 0.5        # сколько секунд без изменений до перехода на FPS_IDLE
 REVEAL_SECONDS = 0.5    # за сколько секунд строка "проявляется" слева направо
-BAND_EASE = 0.38        # доля пути до целевого значения полосы за кадр
+BAND_EASE = 0.38        # доля пути до целевого значения полосы за 1/20 сек
+                        # (пересчитывается от реального времени кадра)
 
 TITLE_FONT = 'mono9'    # кириллица поддерживается только TOIlet-шрифтами
 SMALL_FONT = 'smmono9'
@@ -595,7 +598,7 @@ def status_line(level, has_lyrics, now):
     return ' ' + sep.join(parts)
 
 
-def compose_frame(snap, caches, disp_bands, now, corruption=None):
+def compose_lines(snap, caches, disp_bands, now, corruption=None):
     width, height = term_size()
     left_w = max(width - CHAR_WIDTH - 4, 30)
 
@@ -719,7 +722,35 @@ def compose_frame(snap, caches, disp_bands, now, corruption=None):
     frame_lines.append(status_line(snap['level'], bool(lyric), now))
     frame_lines.append(eq_line(width, disp_bands, now))
 
-    return HOME + (CLEAR_EOL + '\n').join(frame_lines) + CLEAR_BELOW
+    return frame_lines
+
+
+def compose_frame(snap, caches, disp_bands, now, corruption=None):
+    """Весь кадр одной строкой (полная перерисовка)."""
+    lines = compose_lines(snap, caches, disp_bands, now, corruption)
+    return HOME + (CLEAR_EOL + '\n').join(lines) + CLEAR_BELOW
+
+
+class FrameWriter:
+    """
+    Пишет в консоль только строки, изменившиеся с прошлого кадра. Перерисовка
+    всего экрана — главная нагрузка (её делает сама консоль, не Python), а за
+    кадр обычно меняются эквалайзер, прогресс и строка текста. Полный кадр
+    уходит только при первом выводе и при смене числа строк (ресайз окна).
+    """
+    def __init__(self):
+        self._prev = None
+
+    def render(self, lines):
+        """Возвращает escape-последовательность для вывода; '' — кадр не изменился."""
+        prev, self._prev = self._prev, list(lines)
+        if prev is None or len(prev) != len(lines):
+            return HOME + (CLEAR_EOL + '\n').join(lines) + CLEAR_BELOW
+        return ''.join(f"\x1b[{i + 1};1H{line}{CLEAR_EOL}"
+                       for i, (old, line) in enumerate(zip(prev, lines)) if old != line)
+
+    def invalidate(self):
+        self._prev = None
 
 
 def main():
@@ -766,6 +797,11 @@ def main():
 
     # отображаемые полосы тянутся к целевым каждый кадр — плавное движение
     disp_bands = [0.0] * 24
+    writer = FrameWriter()
+    last_size = term_size()
+    last_tick = time.monotonic()
+    last_change = last_tick
+    next_frame = last_tick
 
     try:
         while True:
@@ -773,16 +809,35 @@ def main():
             if not snap['alive']:
                 break
 
+            now = time.monotonic()
+            dt = min(now - last_tick, 0.25)
+            last_tick = now
+
+            # сглаживание от времени, а не от числа кадров: скорость полос
+            # одинакова при любой частоте
+            ease = 1 - (1 - BAND_EASE) ** (dt * 20)
             targets = snap['bands']
             if len(disp_bands) != len(targets):
                 disp_bands = [0.0] * len(targets)
             for i, target in enumerate(targets):
-                disp_bands[i] += (target - disp_bands[i]) * BAND_EASE
+                disp_bands[i] += (target - disp_bands[i]) * ease
 
-            now = time.monotonic()
-            sys.stdout.write(compose_frame(snap, caches, disp_bands, now, corruption))
-            sys.stdout.flush()
-            time.sleep(1 / FPS)
+            size = term_size()
+            if size != last_size:
+                last_size = size
+                writer.invalidate()
+
+            out = writer.render(compose_lines(snap, caches, disp_bands, now, corruption))
+            if out:
+                sys.stdout.write(out)
+                sys.stdout.flush()
+                last_change = now
+
+            # ровный темп: ждём до момента следующего кадра, а не фиксированную
+            # паузу после отрисовки; если не успели — не копим отставание
+            fps = FPS_ACTIVE if now - last_change < IDLE_AFTER else FPS_IDLE
+            next_frame = max(next_frame + 1 / fps, time.monotonic())
+            time.sleep(max(0.0, next_frame - time.monotonic()))
     finally:
         sys.stdout.write(SHOW_CURSOR + RESET)
         sys.stdout.flush()
