@@ -11,6 +11,7 @@
 Тема оформления передаётся аргументом командной строки:
   --theme nerv|eva01|eva02|eva08|mass|skel|geass
   --swap-accent — поменять местами цвета интерфейса и арта (две семьи темы)
+  --corrupted --corrupted-strength light|medium|heavy — глитч портрета и полей вокруг текста
 
 Компоновка кадра:
   ┌ шапка
@@ -45,6 +46,7 @@ import threading
 import time
 
 from pyfiglet import Figlet
+from corrupted import CorruptedEffect, PROFILES as CORRUPTED_PROFILES
 
 sys.stdin.reconfigure(encoding='utf-8')
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -593,7 +595,7 @@ def status_line(level, has_lyrics, now):
     return ' ' + sep.join(parts)
 
 
-def compose_frame(snap, caches, disp_bands, now):
+def compose_frame(snap, caches, disp_bands, now, corruption=None):
     width, height = term_size()
     left_w = max(width - CHAR_WIDTH - 4, 30)
 
@@ -644,8 +646,10 @@ def compose_frame(snap, caches, disp_bands, now):
             pad = ' ' * max((left_w - len(prev)) // 2, 0)
             mid_rows.append((GRAY, pad + prev))
             mid_rows.append(('', ''))
+        lyric_start = len(mid_rows)
         reveal = int(left_w * min((now - snap['lyric_since']) / REVEAL_SECONDS, 1.0))
-        for line in center_art(caches['lyric'].get(lyric, left_w), left_w):
+        full_lyric_rows = center_art(caches['lyric'].get(lyric, left_w), left_w)
+        for line in full_lyric_rows:
             mid_rows.append((LYRIC_C, line[:reveal]))
         if snap['next_lyric']:
             nxt = snap['next_lyric']
@@ -659,6 +663,20 @@ def compose_frame(snap, caches, disp_bands, now):
         mid_rows.append(('', ''))
         for spec_row in spectrum_rows(left_w, disp_bands):
             mid_rows.append((None, spec_row))
+
+    char_rows = CHAR_COLORED
+    if corruption is not None:
+        corruption.update(now, snap['level'], snap['bands'], snap['playing'])
+        char_rows = corruption.apply(CHAR_COLORED, CHAR_WIDTH, now, salt=1009)
+        if lyric and corruption.on_beat:
+            lyric_end = lyric_start + len(full_lyric_rows)
+            colored_rows = [
+                f"{color}{visible_pad(text, left_w)}{RESET}" if text else ' ' * left_w
+                for color, text in mid_rows[lyric_start:lyric_end]
+            ]
+            margins = corruption.lyric_margins(colored_rows, full_lyric_rows, left_w, now)
+            if margins is not colored_rows:
+                mid_rows[lyric_start:lyric_end] = [(None, row) for row in margins]
 
     # --- сборка кадра ---
     # низ: линия, прогресс, статус, эквалайзер = 4 строки; шапка = 1
@@ -688,7 +706,7 @@ def compose_frame(snap, caches, disp_bands, now):
 
         j = i - rei_offset
         if 0 <= j < len(CHAR_ART):
-            frame_lines.append(f"{left}  {CHAR_COLORED[j]}")
+            frame_lines.append(f"{left}  {char_rows[j]}")
         elif j == len(CHAR_ART) + 1:
             # +1, а не сразу после арта — отступ, чтобы подпись не липла к фигуре
             frame_lines.append(f"{left}  {ACCENT2}{CHAR_CAPTION_ROW}{RESET}")
@@ -705,6 +723,15 @@ def compose_frame(snap, caches, disp_bands, now):
 
 
 def main():
+    corruption = None
+    if '--corrupted' in sys.argv:
+        strength = 'medium'
+        if '--corrupted-strength' in sys.argv:
+            i = sys.argv.index('--corrupted-strength')
+            if i + 1 >= len(sys.argv) or sys.argv[i + 1] not in CORRUPTED_PROFILES:
+                raise ValueError('--corrupted-strength requires light, medium or heavy')
+            strength = sys.argv[i + 1]
+        corruption = CorruptedEffect(strength)
     enable_console()
     pin_on_top()
     sys.stdout.write(HIDE_CURSOR)
@@ -753,7 +780,7 @@ def main():
                 disp_bands[i] += (target - disp_bands[i]) * BAND_EASE
 
             now = time.monotonic()
-            sys.stdout.write(compose_frame(snap, caches, disp_bands, now))
+            sys.stdout.write(compose_frame(snap, caches, disp_bands, now, corruption))
             sys.stdout.flush()
             time.sleep(1 / FPS)
     finally:

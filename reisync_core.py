@@ -12,6 +12,8 @@ import sys
 import threading
 import time
 
+from corrupted import PROFILES as CORRUPTED_PROFILES
+
 import numpy as np
 import pyaudiowpatch as pyaudio
 import requests
@@ -19,7 +21,10 @@ import spotipy
 from spotipy.oauth2 import SpotifyOAuth
 
 RETRY_DELAY = 10
-POLL_INTERVAL = 4      # как часто сверяем позицию с Spotify во время игры трека
+POLL_INTERVAL = 1.5    # как часто сверяем позицию с Spotify во время игры трека
+SYNC_TOLERANCE = 0.3   # расхождение с Spotify меньше этого считаем сетевым шумом
+LYRICS_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lyrics_cache')
+LRCLIB_HEADERS = {'User-Agent': 'Reisync/1.0 (https://github.com/Faskat/Reisync)'}
 LYRIC_LEAD = 0.25       # строки показываем чуть раньше: компенсирует задержку
                         # вывода и анимацию проявления
 # Тема окна субтитров, поменяй и перезапусти:
@@ -34,7 +39,11 @@ THEME = 'geass'
 # Поменять местами цвета интерфейса и акцент арта выбранной темы: шапка,
 # название и прогресс красятся цветом арта, а арт и текст песни — цветом
 # интерфейса (True/False), поменяй и перезапусти:
-SWAP_ACCENT = True
+SWAP_ACCENT = False
+# Глитч портрета и полей вокруг субтитров поверх любой темы, поменяй и перезапусти:
+CORRUPTED = True
+# light — редкие сдвиги; medium — разрывы и шум; heavy — агрессивный брейккор.
+CORRUPTED_STRENGTH = 'medium'
 EQ_BANDS = 24
 EQ_CHUNK = 2048
 HISTORY_FILE = "history.log"
@@ -126,40 +135,115 @@ def get_loopback_device(p):
     return default_speakers
 
 
-def fetch_lyrics(artist, title, duration_sec):
-    headers = {
-        'User-Agent': 'LyricSync/1.0 (https://github.com/yourname/lyricsync)'
-    }
-    params = {
-        'artist_name': artist,
-        'track_name': title,
-        'duration': int(duration_sec),
-    }
+def clean_title(title):
+    """Убирает из названия хвосты вроде "- Remastered 2011", "(feat. X)", "[Live]"."""
+    t = re.sub(r'\s*[\(\[][^)\]]*(feat\.|ft\.|with |remaster|live|version|edit|mix|mono|stereo|deluxe|bonus)[^)\]]*[\)\]]',
+               '', title, flags=re.I)
+    t = re.sub(r'\s+-\s+.*(remaster|live|version|edit|mix|mono|stereo|deluxe|bonus).*$', '', t, flags=re.I)
+    return t.strip() or title
 
+
+def _cache_path(artist, title, duration_sec):
+    key = f"{artist} - {title} - {int(duration_sec)}"
+    key = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', key)[:180]
+    return os.path.join(LYRICS_CACHE_DIR, key + '.json')
+
+
+def _lrclib(endpoint, params):
     try:
-        response = requests.get('https://lrclib.net/api/get', params=params,
-                                headers=headers, timeout=10)
+        response = requests.get(f'https://lrclib.net/api/{endpoint}', params=params,
+                                headers=LRCLIB_HEADERS, timeout=10)
     except requests.RequestException as exc:
         print(f"lrclib.net недоступен: {exc}")
         return None
-
     if response.status_code != 200:
         return None
+    try:
+        return response.json()
+    except ValueError:
+        return None
 
-    return response.json()
+
+def _pick_search_result(results, duration_sec):
+    """Из результатов поиска берёт ближайший по длительности (±5 сек), синхротекст важнее."""
+    best = None
+    for r in results or []:
+        if not (r.get('syncedLyrics') or r.get('plainLyrics')):
+            continue
+        diff = abs((r.get('duration') or 0) - duration_sec)
+        if diff > 5:
+            continue
+        score = (0 if r.get('syncedLyrics') else 1, diff)
+        if best is None or score < best[0]:
+            best = (score, r)
+    return best[1] if best else None
+
+
+def fetch_lyrics(artist, title, duration_sec):
+    """
+    Ищет текст на lrclib: точное совпадение, затем то же с очищенным названием,
+    затем поиск. Найденное кладётся в lyrics_cache/, чтобы не качать повторно.
+    """
+    path = _cache_path(artist, title, duration_sec)
+    try:
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        pass
+
+    cleaned = clean_title(title)
+    data = _lrclib('get', {'artist_name': artist, 'track_name': title,
+                           'duration': int(duration_sec)})
+    if not data and cleaned != title:
+        data = _lrclib('get', {'artist_name': artist, 'track_name': cleaned,
+                               'duration': int(duration_sec)})
+    if not data:
+        data = _pick_search_result(
+            _lrclib('search', {'artist_name': artist, 'track_name': cleaned}), duration_sec)
+
+    if data and (data.get('syncedLyrics') or data.get('plainLyrics')):
+        result = {'syncedLyrics': data.get('syncedLyrics'), 'plainLyrics': data.get('plainLyrics')}
+        try:
+            os.makedirs(LYRICS_CACHE_DIR, exist_ok=True)
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(result, f, ensure_ascii=False)
+        except OSError:
+            pass
+        return result
+    return None
+
+
+_LRC_TIME = re.compile(r'\[(\d+):(\d{1,2}(?:[.:]\d+)?)\]')
+_LRC_OFFSET = re.compile(r'\[offset:\s*([+-]?\d+)\s*\]', re.I)
 
 
 def parse_lrc(lrc_text):
-    pattern = r'\[(\d+):(\d+\.\d+)\](.*)'
+    """
+    Разбирает LRC: несколько таймкодов на строку ([00:12.00][00:45.00]припев),
+    таймкоды без дробной части, тег [offset:мс]. Результат отсортирован.
+    """
+    offset = 0.0
+    m = _LRC_OFFSET.search(lrc_text)
+    if m:
+        # положительный offset в LRC значит "показывать раньше"
+        offset = -int(m.group(1)) / 1000
+
     lines = []
+    for raw_line in lrc_text.splitlines():
+        stamps = []
+        pos = 0
+        while True:
+            match = _LRC_TIME.match(raw_line, pos)
+            if not match:
+                break
+            minutes, seconds = match.groups()
+            stamps.append(int(minutes) * 60 + float(seconds.replace(':', '.')))
+            pos = match.end()
+        text = raw_line[pos:].strip()
+        for t in stamps:
+            lines.append((max(0.0, t + offset), text))
 
-    for raw_line in lrc_text.split('\n'):
-        match = re.match(pattern, raw_line)
-        if match:
-            minutes, seconds, text = match.groups()
-            timestamp = int(minutes) * 60 + float(seconds)
-            lines.append((timestamp, text.strip()))
-
+    lines.sort(key=lambda x: x[0])
     return lines
 
 
@@ -193,6 +277,12 @@ class PositionAnchor:
 
     def update(self, position, timestamp, playing=True):
         with self._lock:
+            # мелкое расхождение при игре — это джиттер сети, а не реальный сдвиг:
+            # оставляем локальный отсчёт, иначе строки дёргаются при каждом опросе
+            if playing and self._playing:
+                expected = self._position + (timestamp - self._timestamp)
+                if abs(position - expected) < SYNC_TOLERANCE:
+                    return
             self._position = position
             self._timestamp = timestamp
             self._playing = playing
@@ -266,6 +356,10 @@ class DisplayConsole:
         args = [sys.executable, LYRICS_CONSOLE_SCRIPT, '--theme', THEME]
         if SWAP_ACCENT:
             args.append('--swap-accent')
+        if CORRUPTED:
+            if CORRUPTED_STRENGTH not in CORRUPTED_PROFILES:
+                raise ValueError('CORRUPTED_STRENGTH must be light, medium or heavy')
+            args.extend(['--corrupted', '--corrupted-strength', CORRUPTED_STRENGTH])
         try:
             self._proc = subprocess.Popen(
                 args,

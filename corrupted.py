@@ -1,0 +1,181 @@
+"""Audio-reactive, cell-bounded glitches for ANSI subtitle and character rows."""
+import math
+import random
+import re
+
+
+RESET = '\x1b[0m'
+SGR = re.compile(r'(\x1b\[[0-9;]*m)')
+# Horizontal travel, affected rows, noise density, chaotic bursts/sec, duration.
+PROFILES = {
+    'light': (0.025, 0.25, 0.015, 0.25, 0.14),
+    'medium': (0.06, 0.50, 0.045, 0.55, 0.20),
+    'heavy': (0.12, 0.80, 0.10, 0.9, 0.28),
+}
+NOISE = '░▒▓█/\\_<>#'
+CONSOLE_NOISE = '░▒╱╲/\\#%<>[]_+=:01'
+BLANK = (' ', '⠀')
+COBALT, BLUE, CYAN, PINK = (f'\x1b[38;5;{index}m' for index in (27, 39, 51, 213))
+BASS_COLORS = (COBALT, COBALT, BLUE, CYAN)
+TREBLE_COLORS = (CYAN, CYAN, BLUE, COBALT)
+MIXED_COLORS = (COBALT, BLUE, CYAN)
+
+
+def _cells(row, width):
+    """Separate colors from visible cells so slices never cut an ANSI escape."""
+    cells = []
+    style = ''
+    for token in SGR.split(row):
+        if token.startswith('\x1b['):
+            # Input rows use foreground colors only; replace the previous color.
+            style = '' if token in ('\x1b[0m', '\x1b[m') else token
+        else:
+            cells.extend((ch, style) for ch in token[:max(width - len(cells), 0)])
+    return cells + [(' ', '')] * max(width - len(cells), 0)
+
+
+def _row(cells):
+    parts = []
+    previous = None
+    for ch, style in cells:
+        if style != previous:
+            parts.append(RESET + style)
+            previous = style
+        parts.append(ch)
+    return ''.join(parts) + RESET
+
+
+class CorruptedEffect:
+    def __init__(self, strength='medium', rng=None):
+        self.profile = PROFILES[strength]
+        self.rng = rng if rng is not None else random.Random()
+        self.last_time = None
+        self.previous_bands = []
+        self.previous_level = 0.0
+        self.last_hit = -math.inf
+        self.until = 0.0
+        self.peak = 0.0
+        self.amount = 0.0
+        self.seed = 0
+        self.on_beat = False
+        self.colors = MIXED_COLORS
+
+    def update(self, now, level, bands, playing):
+        """Detect onsets and let occasional interference fill gaps between hits."""
+        dt = 0.0 if self.last_time is None else max(0.0, min(now - self.last_time, 0.25))
+        self.last_time = now
+        values = [max(0.0, min(float(v), 1.0)) for v in bands]
+        level = max(0.0, min(float(level), 1.0))
+        rises = []
+        flux = 0.0
+        if len(values) == len(self.previous_bands) and values:
+            rises = [max(v - old, 0.0) for v, old in zip(values, self.previous_bands)]
+            # Both bass kicks and bright snare/hi-hat transients can tear the frame.
+            flux = max(sum(rises) / len(rises), max(rises) * 0.45)
+        rise = max(level - self.previous_level, flux)
+        self.previous_bands = values
+        self.previous_level = level
+        if not playing:
+            self.amount = 0.0
+            self.until = now
+            self.on_beat = False
+            return
+
+        _, _, _, chaos_rate, duration = self.profile
+        hit = rise > 0.08 and now - self.last_hit >= 0.09
+        chaos = (not hit and now >= self.until and level >= 0.06
+                 and self.rng.random() < 1 - math.exp(-chaos_rate * dt))
+        if hit or chaos:
+            self.peak = min(1.0, 0.55 + rise * 2.5) if hit else self.rng.uniform(0.35, 0.85)
+            self.until = now + duration * self.rng.uniform(0.65, 1.2)
+            self.seed = self.rng.randrange(1 << 30)
+            self.on_beat = hit
+            self.colors = MIXED_COLORS
+            if hit:
+                self.last_hit = now
+                bass = max(rises[:max(1, len(rises) // 5)], default=0.0)
+                treble = max(rises[len(rises) * 2 // 3:], default=0.0)
+                if bass > max(0.12, 1.2 * treble):
+                    self.colors = BASS_COLORS
+                elif treble > max(0.12, 1.2 * bass):
+                    self.colors = TREBLE_COLORS
+        remaining = max(self.until - now, 0.0)
+        self.amount = self.peak * min(remaining / 0.08, 1.0)
+
+    def _accent(self, rng):
+        return PINK if self.on_beat and rng.random() < 0.08 else rng.choice(self.colors)
+
+    def apply(self, rows, width, now, salt=0):
+        if self.amount <= 0.0 or width <= 0 or not rows:
+            return rows
+        travel, density, noise, _, _ = self.profile
+        # Repeat a slice for a few frames, then jump: deliberate breakcore stutter.
+        rng = random.Random(self.seed + int(now * 14) * 31 + salt)
+        source = [_cells(row, width) for row in rows]
+        result = []
+        max_shift = max(1, round(width * travel * self.amount))
+        band_size = rng.randint(1, 3)
+        shift = 0
+        vertical = 0
+        affected = False
+        for y, cells in enumerate(source):
+            if y % band_size == 0:
+                affected = rng.random() < density * self.amount
+                shift = rng.choice((-1, 1)) * rng.randint(1, max_shift)
+                vertical = rng.choice((-1, 0, 0, 0, 1)) if affected else 0
+            if not affected:
+                result.append(rows[y])
+                continue
+            cells = list(source[max(0, min(y + vertical, len(source) - 1))])
+            if shift > 0:
+                cells = [(' ', '')] * shift + cells[:width - shift]
+            else:
+                cells = cells[-shift:] + [(' ', '')] * (-shift)
+            if rng.random() < self.amount * 0.4 and width >= 6:
+                start = rng.randrange(width - 3)
+                fragment = cells[start:start + 3]
+                end = min(width, start + rng.randint(2, 4) * 3)
+                cells[start:end] = (fragment * 4)[:end - start]
+            for x, (ch, _) in enumerate(cells):
+                if ch in BLANK:
+                    original, _ = source[y][x]
+                    if original not in BLANK and rng.random() < self.amount * 0.5:
+                        cells[x] = (original, self.colors[0])
+                elif rng.random() < noise * self.amount:
+                    glyph = chr(rng.randint(0x2801, 0x28ff)) if '⠀' <= ch <= '⣿' else rng.choice(NOISE)
+                    cells[x] = (glyph, self._accent(rng))
+            result.append(_row(cells))
+        return result
+
+    def lyric_margins(self, rows, full_rows, width, now):
+        """Add a short burst beside the full lyric silhouette, including during reveal."""
+        if not self.on_beat or self.amount < 0.35:
+            return rows
+
+        candidates = []
+        for y, full_row in enumerate(full_rows):
+            line = full_row[:width]
+            if not line.strip():
+                continue
+            left = len(line) - len(line.lstrip())
+            right = len(line.rstrip())
+            margins = [(max(0, left - 12), left - 2),
+                       (right + 2, min(width, right + 12))]
+            margins = [(start, end) for start, end in margins if end > start]
+            if margins:
+                candidates.append((y, margins))
+        if not candidates:
+            return rows
+
+        rng = random.Random(self.seed + int(now * 14) * 31 + 2027)
+        count = max(1, round(len(candidates) * self.amount * 0.3))
+        result = list(rows)
+        for y, margins in rng.sample(candidates, count):
+            cells = _cells(rows[y], width)
+            start, end = rng.choice(margins)
+            length = min(end - start, rng.randint(2, 5))
+            x = rng.randint(start, end - length)
+            color = self._accent(rng)
+            cells[x:x + length] = [(rng.choice(CONSOLE_NOISE), color) for _ in range(length)]
+            result[y] = _row(cells)
+        return result

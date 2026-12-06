@@ -74,9 +74,15 @@ def _main_loop(display):
         # anchor точной позицией из Spotify (тем самым отрабатываются пауза,
         # перемотка и накопившийся дрейф), а смена трека завершает цикл
         while True:
-            time.sleep(POLL_INTERVAL)
+            # под конец трека опрашиваем чаще, чтобы быстрее поймать следующий
+            remaining = playback['duration_sec'] - anchor.estimate_now()
+            time.sleep(max(0.3, min(POLL_INTERVAL, remaining + 0.3)))
             current = get_playback(sp)
-            if current is None or current['track_id'] != playback['track_id']:
+            if current is None:
+                position = min(anchor.estimate_now(), playback['duration_sec'])
+                display.pos(position, playback['duration_sec'], False)
+                break
+            if current['track_id'] != playback['track_id']:
                 break
             anchor.update(current['position_sec'], current['at'], current['is_playing'])
             display.pos(current['position_sec'], current['duration_sec'], current['is_playing'])
