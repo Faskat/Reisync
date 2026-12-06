@@ -105,10 +105,11 @@ THEMES = {
     # стингера в OBS), арт зелёный — под цвет волос C.C.
     'geass': {'bg': 160, 'ui': 197, 'ui_dim': 88, 'ui_accent': 204,
               'art': 77, 'art_dim': 28, 'art_bright': 120, 'lyric': 196},
-    # Король: палитра Geass Protocol из плагина orders-dashboard (Obsidian) —
-    # фиолетовый #8b3ff0 / #a877e6, золото #e8bc65 / #f0a838, текст #f4eefb
-    'king':  {'bg': 93, 'ui': 99, 'ui_dim': 55, 'ui_accent': 141,
-              'art': 179, 'art_dim': 136, 'art_bright': 215, 'lyric': 255},
+    # Король: неон Geass Protocol из плагина orders-dashboard (Obsidian) —
+    # интерфейс неоново-красный #ff2d55 с фиолетовым #8b3ff0, портрет
+    # циановый #38c6d9 / #7fe3ee, текст золотой #f0a838
+    'king':  {'bg': 197, 'ui': 197, 'ui_dim': 88, 'ui_accent': 99,
+              'art': 44, 'art_dim': 30, 'art_bright': 123, 'lyric': 214},
 }
 
 
@@ -309,7 +310,7 @@ THEME_CHARACTER = {
     'mass':  (theme_arts.MASS, False, 'MASS PRODUCTION MODEL · DUMMY PLUG', 'MP-EVA'),
     'skel':  (theme_arts.SKELETON, False, 'WIFISKELETON', 'SKEL-01'),
     'geass': (theme_arts.CC, False, 'C.C. · CODE GEASS', 'GEASS'),
-    'king':  (theme_arts.PRINCE, False, 'EXILED PRINCE · CHECKMATE', 'KING'),
+    'king':  (theme_arts.KING_PORTRAIT, False, 'CHECKMATE', 'KING'),
 }
 
 # все персонажи красятся арт-акцентом своей темы (в nerv это и есть
