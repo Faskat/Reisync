@@ -309,7 +309,7 @@ THEME_CHARACTER = {
     'mass':  (theme_arts.MASS, False, 'MASS PRODUCTION MODEL · DUMMY PLUG', 'MP-EVA'),
     'skel':  (theme_arts.SKELETON, False, 'WIFISKELETON', 'SKEL-01'),
     'geass': (theme_arts.CC, False, 'C.C. · CODE GEASS', 'GEASS'),
-    'king':  (theme_arts.KING, False, 'CHECKMATE · BLACK KING', 'KING'),
+    'king':  (theme_arts.PRINCE, False, 'EXILED PRINCE · CHECKMATE', 'KING'),
 }
 
 # все персонажи красятся арт-акцентом своей темы (в nerv это и есть
